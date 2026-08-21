@@ -82,6 +82,57 @@ export default function PrivacyPage() {
         </P>
       </Section>
 
+      <Section title="Game film">
+        <P>
+          A league can record its games on one fixed camera and have the app
+          propose shot events from the footage, which a commissioner then
+          confirms by hand. This is off unless your commissioner turns it on,
+          and it comes with hard rules.
+        </P>
+        <List
+          items={[
+            <>
+              <strong className="font-medium text-ink">
+                Consent comes with joining, and withdrawing it works.
+              </strong>{" "}
+              The league signup covers game film, so consent is recorded when
+              you join. Ask your commissioner to revoke it and the database
+              itself refuses to process film for any game you play in, naming
+              you as the reason, until it is granted again.
+            </>,
+            <>
+              <strong className="font-medium text-ink">
+                No face recognition, ever.
+              </strong>{" "}
+              Players are identified by jersey number, jersey colour, and who
+              is on the roster. No facial features are measured, stored, or
+              compared.
+            </>,
+            <>
+              <strong className="font-medium text-ink">
+                Film is private to league admins.
+              </strong>{" "}
+              No public links, no sharing, no downloads for anyone else.
+            </>,
+            <>
+              <strong className="font-medium text-ink">
+                Opting out is real.
+              </strong>{" "}
+              Withdraw consent and processing stops for every game you play
+              in. Nothing about you is identified from film again.
+            </>,
+            <>
+              <strong className="font-medium text-ink">
+                Video is deleted after 30 days.
+              </strong>{" "}
+              Automatically. The statistics a commissioner confirmed from it
+              stay in the box score, the same as if they had been tapped in
+              courtside.
+            </>,
+          ]}
+        />
+      </Section>
+
       <Section title="Where it is stored">
         <P>
           Data is stored with Supabase, which hosts it on Amazon Web Services.

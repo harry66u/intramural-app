@@ -23,6 +23,7 @@ export function LeagueNav({ slug, admin }: { slug: string; admin: boolean }) {
     ...(admin
       ? [
           { href: `${base}/console`, label: "Console" },
+          { href: `${base}/film`, label: "Film" },
           // one click from anywhere in the league to a courtside game
           { href: `${base}/game/new`, label: "New game" },
         ]
