@@ -35,6 +35,14 @@ The full league loop works end to end:
 - **Trades & social** — captain proposals, accept/decline, commissioner
   approve/veto (or league auto-approve), roster-size validation, audit log,
   auto feed posts (finals, trades), announcements, in-app notification inbox
+- **Film (Intramural Vision, phase V0)** — game film uploaded from the
+  browser, a rim box dragged onto the video, a consent gate the database
+  enforces, and a keyboard-driven review room where an admin confirms,
+  edits, or rejects candidate events, shakiest call first. Confirmed calls
+  promote into `game_events`, so standings and leaders recompute untouched.
+  Video auto-deletes after 30 days; the stats stay. The GPU pipeline that
+  produces the candidates is not built — [`docs/VISION.md`](docs/VISION.md)
+  has the contract and the reasoning.
 
 Deferred (schema often already in place): auction drafts, availability
 date-overrides UI, web-push delivery (subscriptions table exists; in-app
@@ -52,7 +60,10 @@ game-reminder cron, public no-login league pages.
   way Supabase serves a signed-in request, and asserts that **RLS actually
   enforces** access — non-members blocked, no self-promotion to
   commissioner, game events writable only by the assigned scorekeeper and
-  only while the game is live.
+  only while the game is live. It covers film too: processing blocked until
+  every rostered player has consent on file, recordings invisible to
+  non-admins, and candidate events that can only reach a box score through
+  the review RPC.
 
 ## Stack
 
@@ -79,13 +90,17 @@ app/                 routes (App Router)
   (app)/             authenticated shell: dashboard, inbox, join, leagues/new
     league/[slug]/   overview, schedule, standings, stats, teams, availability,
                      draft (live room), trades, playoffs, members, console,
-                     game/[id] (+ /track), player/[id], team/[id], actions.ts
+                     film (+ /[id] review room), game/[id] (+ /track),
+                     player/[id], team/[id], actions.ts
   design/            living styleguide
 components/          ui primitives, icons, shell, game card, standings table
-lib/                 supabase clients, data layer, and PURE tested logic:
-                     stats.ts, scheduler.ts, standings.ts, bracket.ts
+lib/                 supabase clients and the server-side data layer
+mobile/core/         PURE tested logic shared by web and iOS:
+                     stats.ts, scheduler.ts, standings.ts, bracket.ts,
+                     vision.ts
 supabase/migrations/ SQL: full data model, RLS on every table, RPCs
 scripts/db-test.mjs  PGlite end-to-end migration + scenario test
-docs/                BRIEF.md (product spec), DESIGN.md (design language)
+docs/                BRIEF.md (product spec), DESIGN.md (design language),
+                     VISION.md (camera → box score)
 proxy.ts             Supabase session refresh (Next 16 proxy convention)
 ```
