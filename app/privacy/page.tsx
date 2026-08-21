@@ -93,11 +93,12 @@ export default function PrivacyPage() {
           items={[
             <>
               <strong className="font-medium text-ink">
-                Consent is required first.
+                Consent comes with joining, and withdrawing it works.
               </strong>{" "}
-              Film cannot be processed until every player on both rosters has
-              school-approved consent recorded in the app. The database itself
-              refuses, and it names who is missing.
+              The league signup covers game film, so consent is recorded when
+              you join. Ask your commissioner to revoke it and the database
+              itself refuses to process film for any game you play in, naming
+              you as the reason, until it is granted again.
             </>,
             <>
               <strong className="font-medium text-ink">

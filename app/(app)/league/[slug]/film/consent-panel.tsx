@@ -8,6 +8,7 @@ import { grantConsent, revokeConsent, type ActionState } from "./actions";
 const initial: ActionState = { error: null };
 
 const SOURCE_LABEL: Record<string, string> = {
+  league_join: "Joined the league",
   school_form: "School form",
   guardian_email: "Guardian email",
   athlete_signed: "Athlete signed",
@@ -28,7 +29,11 @@ export function ConsentPanel({
   const [open, setOpen] = useState(false);
 
   const byUser = new Map(consents.map((c) => [c.user_id, c]));
-  const missing = members.filter((m) => byUser.get(m.user_id)?.revoked_at !== null);
+  // With consent recorded at join, the only people outside the gate are
+  // players whose consent was revoked (or, rarely, never written).
+  const revoked = members.filter((m) => byUser.get(m.user_id)?.revoked_at != null);
+  const missing = members.filter((m) => !byUser.get(m.user_id));
+  const blocked = [...revoked, ...missing];
 
   return (
     <section className="card p-5 sm:p-6">
@@ -43,62 +48,68 @@ export function ConsentPanel({
         </button>
       </div>
       <p className="mb-4 max-w-[62ch] text-sm text-ink-muted">
-        These are students. A recording cannot be processed until every player
-        on both rosters has consent on file, and revoking it stops processing
-        again. Identity is never taken from a face — only jersey, colour, and
-        who is on the roster.
+        Consent is part of joining the league — the signup form covers game
+        film, so it is recorded automatically for every member. Revoking it
+        here is real: one revoked player on either roster blocks that game&rsquo;s
+        film from being processed, and their identity is never taken from
+        video. Identity never comes from a face — only jersey, colour, and the
+        roster.
       </p>
 
-      {missing.length > 0 ? (
+      {blocked.length > 0 ? (
         <p className="mb-4 rounded-row bg-tint px-4 py-3 text-[17px] font-medium text-accent">
-          <span className="num">{missing.length}</span> player
-          {missing.length === 1 ? " has" : "s have"} no consent on file:{" "}
-          {missing
+          <span className="num">{blocked.length}</span> player
+          {blocked.length === 1 ? "" : "s"}{" "}
+          {blocked.length === 1 ? "blocks" : "block"} film processing:{" "}
+          {blocked
             .slice(0, 6)
             .map((m) => m.full_name)
             .join(", ")}
-          {missing.length > 6 ? `, and ${missing.length - 6} more` : ""}. Record
-          it below before queueing film for a game they play in.
+          {blocked.length > 6 ? `, and ${blocked.length - 6} more` : ""}.
+          Re-grant below once the school has new permission on file.
         </p>
       ) : members.length > 0 ? (
         <p className="mb-4 rounded-row bg-ink px-4 py-3 text-[17px] font-medium text-white">
-          Every player in the league is cleared. Film can be processed.
+          Every player in the league is covered. Film can be processed.
         </p>
       ) : null}
 
-      <form action={formAction} className="mb-4 space-y-3">
-        <FormError message={state.error} />
-        <FormNotice message={state.notice} />
-        <input type="hidden" name="slug" value={slug} />
-        <input type="hidden" name="league_id" value={leagueId} />
-        <div className="flex flex-wrap items-end gap-3">
-          <label className="min-w-[14rem] flex-1">
-            <span className="label mb-1.5 block">Player</span>
-            <Select name="user_id" required defaultValue="">
-              <option value="">Pick a player…</option>
-              {members.map((m) => (
-                <option key={m.user_id} value={m.user_id}>
-                  {m.full_name}
-                  {byUser.get(m.user_id)?.revoked_at === null ? " — on file" : ""}
-                </option>
-              ))}
-            </Select>
-          </label>
-          <label className="min-w-[12rem]">
-            <span className="label mb-1.5 block">How it was given</span>
-            <Select name="source" defaultValue="school_form">
-              {Object.entries(SOURCE_LABEL).map(([value, label]) => (
-                <option key={value} value={value}>
-                  {label}
-                </option>
-              ))}
-            </Select>
-          </label>
-          <Button type="submit" disabled={pending}>
-            {pending ? "Recording…" : "Record consent"}
-          </Button>
-        </div>
-      </form>
+      {blocked.length > 0 ? (
+        <form action={formAction} className="mb-4 space-y-3">
+          <FormError message={state.error} />
+          <FormNotice message={state.notice} />
+          <input type="hidden" name="slug" value={slug} />
+          <input type="hidden" name="league_id" value={leagueId} />
+          <div className="flex flex-wrap items-end gap-3">
+            <label className="min-w-[14rem] flex-1">
+              <span className="label mb-1.5 block">Player</span>
+              <Select name="user_id" required defaultValue="">
+                <option value="">Pick a player…</option>
+                {blocked.map((m) => (
+                  <option key={m.user_id} value={m.user_id}>
+                    {m.full_name}
+                  </option>
+                ))}
+              </Select>
+            </label>
+            <label className="min-w-[12rem]">
+              <span className="label mb-1.5 block">How it was given</span>
+              <Select name="source" defaultValue="school_form">
+                {Object.entries(SOURCE_LABEL)
+                  .filter(([value]) => value !== "league_join")
+                  .map(([value, label]) => (
+                    <option key={value} value={value}>
+                      {label}
+                    </option>
+                  ))}
+              </Select>
+            </label>
+            <Button type="submit" disabled={pending}>
+              {pending ? "Recording…" : "Re-grant consent"}
+            </Button>
+          </div>
+        </form>
+      ) : null}
 
       {open ? (
         <ul className="space-y-1.5">
@@ -121,7 +132,11 @@ export function ConsentPanel({
                       : "label rounded-full bg-tint px-2.5 py-1 !text-[11px] !text-accent"
                   }
                 >
-                  {active ? (SOURCE_LABEL[consent.source] ?? "on file") : "not on file"}
+                  {active
+                    ? (SOURCE_LABEL[consent.source] ?? "on file")
+                    : consent
+                      ? "revoked"
+                      : "not on file"}
                 </span>
                 {active ? (
                   <form action={revokeConsent}>

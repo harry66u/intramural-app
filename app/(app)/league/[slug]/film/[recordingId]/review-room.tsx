@@ -33,6 +33,7 @@ import {
   setRimRoi,
   unreviewDetected,
 } from "../actions";
+import { ScanPanel } from "./scan-panel";
 
 export interface ReviewSide {
   id: string;
@@ -355,9 +356,9 @@ export function ReviewRoom({
     <div className="space-y-4">
       {missingConsents.length > 0 ? (
         <FormError
-          message={`Film consent is missing for ${missingConsents
+          message={`Film consent was revoked or is missing for ${missingConsents
             .map((m) => m.full_name)
-            .join(", ")}. Record it on the Film page — processing is blocked until you do.`}
+            .join(", ")}. Re-grant it on the Film page — scanning is blocked until you do.`}
         />
       ) : null}
       <FormError message={error} />
@@ -449,6 +450,13 @@ export function ReviewRoom({
 
         {/* ----------------------------------------------------- the queue */}
         <div className="space-y-3">
+          <ScanPanel
+            slug={slug}
+            recording={recording}
+            filmUrl={filmUrl}
+            hasPending={queue.length > 0}
+          />
+
           <section className="card p-5">
             <div className="mb-2 flex items-baseline justify-between gap-3">
               <span className="label">Review</span>

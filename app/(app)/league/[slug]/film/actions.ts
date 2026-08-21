@@ -77,16 +77,14 @@ export async function setRimRoi(
   return { error: null, notice: roi ? "Rim box saved." : "Rim box cleared." };
 }
 
-/** Hand the film to the pipeline. The consent trigger fires here — if a
-    player on either roster has no consent on file this raises, and the
-    message it raises names them. */
-export async function queueRecording(
-  _prev: ActionState,
-  formData: FormData,
+/** Open the gate before a scan. The consent trigger fires on the transition
+    to 'queued' — one revoked player on either roster and this raises, and
+    the message names them. */
+export async function beginScan(
+  slug: string,
+  recordingId: string,
 ): Promise<ActionState> {
   if (!isSupabaseConfigured()) return { error: NOT_CONFIGURED };
-  const slug = str(formData, "slug");
-  const recordingId = str(formData, "recording_id");
   const supabase = await createClient();
 
   const { data: recording } = await supabase
@@ -99,7 +97,7 @@ export async function queueRecording(
     return { error: "The film file was deleted by the retention policy. Upload it again." };
   }
   if (!recording.rim_roi) {
-    return { error: "Drag a box around the rim first — the pipeline crops to it." };
+    return { error: "Drag a box around the rim first — the scanner watches that box." };
   }
 
   const { error } = await supabase
@@ -108,7 +106,74 @@ export async function queueRecording(
     .eq("id", recordingId);
   if (error) return { error: error.message };
   revalidateFilm(slug);
-  return { error: null, notice: "Queued. The pipeline picks it up within a minute." };
+  return { error: null };
+}
+
+/** Progress from the in-browser scanner — the same RPC a GPU worker uses,
+    so the film page's status column is live either way. */
+export async function reportScanProgress(
+  recordingId: string,
+  stage: "decode" | "detect" | "emit" | "done",
+  progress: number,
+  status: "running" | "succeeded" | "failed" = "running",
+  errorMessage: string | null = null,
+): Promise<ActionState> {
+  if (!isSupabaseConfigured()) return { error: NOT_CONFIGURED };
+  const supabase = await createClient();
+  const { error } = await supabase.rpc("set_vision_progress", {
+    p_recording: recordingId,
+    p_stage: stage,
+    p_progress: Math.min(1, Math.max(0, progress)),
+    p_status: status,
+    p_model_version: SCANNER_VERSION,
+    p_error: errorMessage,
+  });
+  return { error: error?.message ?? null };
+}
+
+const SCANNER_VERSION = "browser-motion-v1";
+
+/** Candidates from the in-browser scanner. Same ingest RPC as a worker:
+    idempotent per (type, ts_ms), re-checks consent, never overwrites a call
+    a human already ruled on. Marks the run done on success. */
+export async function ingestScanEvents(
+  slug: string,
+  recordingId: string,
+  events: {
+    type: string;
+    ts_ms: number;
+    confidence: number;
+    payload?: Record<string, unknown>;
+  }[],
+): Promise<ActionState & { count?: number }> {
+  if (!isSupabaseConfigured()) return { error: NOT_CONFIGURED };
+  const supabase = await createClient();
+  const { data, error } = await supabase.rpc("ingest_detected_events", {
+    p_recording: recordingId,
+    p_model_version: SCANNER_VERSION,
+    p_events: events,
+  });
+  if (error) {
+    await supabase.rpc("set_vision_progress", {
+      p_recording: recordingId,
+      p_stage: "emit",
+      p_progress: 0,
+      p_status: "failed",
+      p_model_version: SCANNER_VERSION,
+      p_error: error.message,
+    });
+    return { error: error.message };
+  }
+  await supabase.rpc("set_vision_progress", {
+    p_recording: recordingId,
+    p_stage: "done",
+    p_progress: 1,
+    p_status: "succeeded",
+    p_model_version: SCANNER_VERSION,
+    p_error: null,
+  });
+  revalidateFilm(slug);
+  return { error: null, count: (data as number) ?? 0 };
 }
 
 export async function deleteRecording(formData: FormData) {

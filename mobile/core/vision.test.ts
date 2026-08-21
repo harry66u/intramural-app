@@ -18,7 +18,13 @@ import {
   stepQueue,
   toggleShotResult,
   toggleShotValue,
+  candidatesFromScan,
+  findMotionWindows,
+  scanConfidence,
+  scanThreshold,
+  scoreMakeMiss,
   type DetectedEvent,
+  type MotionSample,
 } from "./vision";
 
 const e = (
@@ -298,5 +304,96 @@ describe("describeDetected", () => {
 
   it("falls back to the raw type rather than rendering undefined", () => {
     expect(describeDetected("jump_ball")).toBe("jump_ball");
+  });
+});
+
+describe("scanner", () => {
+  /** A quiet gym: tiny noise every 200ms, with shot spikes layered on top. */
+  const quiet = (untilMs: number, noise = 0.005): MotionSample[] => {
+    const out: MotionSample[] = [];
+    for (let t = 0; t <= untilMs; t += 200) {
+      out.push({ tsMs: t, energy: noise, centroidY: 0.5 });
+    }
+    return out;
+  };
+  const spike = (
+    tsMs: number,
+    energy: number,
+    centroidY: number,
+    spreadMs = 400,
+  ): MotionSample[] => [
+    { tsMs: tsMs - spreadMs, energy: energy * 0.6, centroidY },
+    { tsMs, energy, centroidY },
+    { tsMs: tsMs + spreadMs, energy: energy * 0.5, centroidY },
+  ];
+
+  it("sets the threshold from the median, floored against dead-still noise", () => {
+    expect(scanThreshold(quiet(60_000))).toBe(0.02); // floor wins
+    const busy = quiet(60_000, 0.05);
+    expect(scanThreshold(busy)).toBeCloseTo(0.15); // 3 × median
+  });
+
+  it("groups a burst of spikes into one window with the peak on top", () => {
+    const samples = [...quiet(60_000), ...spike(30_000, 0.3, 0.7)];
+    const windows = findMotionWindows(samples);
+    expect(windows).toHaveLength(1);
+    expect(windows[0].peakMs).toBe(30_000);
+    expect(windows[0].samples.length).toBe(3);
+  });
+
+  it("keeps two shots four seconds apart as two windows", () => {
+    const samples = [
+      ...quiet(60_000),
+      ...spike(20_000, 0.3, 0.7),
+      ...spike(24_000, 0.25, 0.3),
+    ];
+    expect(findMotionWindows(samples)).toHaveLength(2);
+  });
+
+  it("finds nothing in a film where nothing happens", () => {
+    expect(findMotionWindows(quiet(60_000))).toHaveLength(0);
+    expect(candidatesFromScan([])).toHaveLength(0);
+  });
+
+  it("calls low-in-the-net motion a make and rim-high motion a miss", () => {
+    expect(scoreMakeMiss(spike(0, 0.3, 0.8)).made).toBe(true);
+    expect(scoreMakeMiss(spike(0, 0.3, 0.2)).made).toBe(false);
+    expect(scoreMakeMiss([]).lean).toBe(0);
+  });
+
+  it("is more confident about stronger, clearer spikes — and never bulk-confirmable", () => {
+    const weak = scanConfidence(0.03, 0.02, 0.1);
+    const strong = scanConfidence(0.3, 0.02, 0.9);
+    expect(strong).toBeGreaterThan(weak);
+    expect(strong).toBeLessThanOrEqual(0.8); // below the 0.85 sure band, always
+    expect(weak).toBeGreaterThanOrEqual(0.2);
+  });
+
+  it("turns a game's samples into ingestable candidates in film order", () => {
+    const samples = [
+      ...quiet(120_000),
+      ...spike(90_000, 0.35, 0.75), // make-ish
+      ...spike(30_000, 0.28, 0.25), // miss-ish
+    ];
+    const candidates = candidatesFromScan(samples);
+    expect(candidates.map((c) => c.ts_ms)).toEqual([30_000, 90_000]);
+    expect(candidates[0].type).toBe("fg2_miss");
+    expect(candidates[1].type).toBe("fg2_made");
+    for (const c of candidates) {
+      expect(c.confidence).toBeGreaterThanOrEqual(0.2);
+      expect(c.confidence).toBeLessThanOrEqual(0.8);
+    }
+  });
+
+  it("caps a flooded queue at the strongest candidates", () => {
+    const samples: MotionSample[] = [...quiet(600_000)];
+    for (let i = 0; i < 40; i++) {
+      samples.push(...spike(10_000 + i * 5_000, 0.1 + (i % 7) * 0.03, 0.6));
+    }
+    const capped = candidatesFromScan(samples, { maxCandidates: 10 });
+    expect(capped).toHaveLength(10);
+    // the survivors are the strongest, still sorted by time
+    const times = capped.map((c) => c.ts_ms);
+    expect([...times].sort((a, b) => a - b)).toEqual(times);
   });
 });

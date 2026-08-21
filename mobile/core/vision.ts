@@ -318,10 +318,167 @@ export const PREFLIGHT = [
   },
   {
     key: "consent",
-    title: "Every player on both rosters has film consent on file",
-    body: "Processing is blocked until they do. Record consent on the Film page.",
+    title: "Nobody on either roster has revoked film consent",
+    body: "Consent is recorded when a player joins the league. One revoked player blocks processing until it is re-granted on the Film page.",
   },
 ] as const;
+
+/* ----------------------------------------------------------------- scanner --
+   The in-browser detector. The review room plays the film fast and hidden,
+   samples the rim box through a canvas, and hands the samples here. Pure and
+   tested; the browser part only produces {tsMs, energy, centroidY}.
+
+   energy    — mean absolute per-pixel difference of the greyscale rim crop
+               against the previous sample, 0..1. A shot at the rim (ball in,
+               net moving, ball out) spikes it well above the idle baseline.
+   centroidY — energy-weighted centroid row of that difference, 0 at the top
+               of the rim box, 1 at the bottom. A make drags it downward
+               through the net; a front-rim brick keeps it high. */
+
+export interface MotionSample {
+  tsMs: number;
+  energy: number;
+  centroidY: number;
+}
+
+export interface ScanOptions {
+  /** Spike = energy above baselineRatio × the median sample. */
+  baselineRatio?: number;
+  /** …but never below this floor, so a dead-still gym doesn't spike on noise. */
+  energyFloor?: number;
+  /** Spikes closer than this merge into one candidate. */
+  mergeGapMs?: number;
+  /** Keep only the strongest N — a threshold gone wrong must not flood the queue. */
+  maxCandidates?: number;
+}
+
+const SCAN_DEFAULTS: Required<ScanOptions> = {
+  baselineRatio: 3,
+  energyFloor: 0.02,
+  mergeGapMs: 1500,
+  maxCandidates: 250,
+};
+
+function median(values: number[]): number {
+  if (values.length === 0) return 0;
+  const sorted = [...values].sort((a, b) => a - b);
+  const mid = Math.floor(sorted.length / 2);
+  return sorted.length % 2 ? sorted[mid] : (sorted[mid - 1] + sorted[mid]) / 2;
+}
+
+/** The energy level a sample must clear to count as motion at the rim. */
+export function scanThreshold(samples: MotionSample[], opts: ScanOptions = {}): number {
+  const { baselineRatio, energyFloor } = { ...SCAN_DEFAULTS, ...opts };
+  return Math.max(energyFloor, median(samples.map((s) => s.energy)) * baselineRatio);
+}
+
+export interface MotionWindow {
+  startMs: number;
+  endMs: number;
+  /** Timestamp of the strongest sample — where the candidate lands. */
+  peakMs: number;
+  peak: number;
+  samples: MotionSample[];
+}
+
+/** Group above-threshold samples into windows, merging within mergeGapMs. */
+export function findMotionWindows(
+  samples: MotionSample[],
+  opts: ScanOptions = {},
+): MotionWindow[] {
+  const { mergeGapMs } = { ...SCAN_DEFAULTS, ...opts };
+  const threshold = scanThreshold(samples, opts);
+  const spikes = samples
+    .filter((s) => s.energy >= threshold)
+    .sort((a, b) => a.tsMs - b.tsMs);
+
+  const windows: MotionWindow[] = [];
+  for (const s of spikes) {
+    const last = windows[windows.length - 1];
+    if (last && s.tsMs - last.endMs <= mergeGapMs) {
+      last.endMs = s.tsMs;
+      last.samples.push(s);
+      if (s.energy > last.peak) {
+        last.peak = s.energy;
+        last.peakMs = s.tsMs;
+      }
+    } else {
+      windows.push({
+        startMs: s.tsMs,
+        endMs: s.tsMs,
+        peakMs: s.tsMs,
+        peak: s.energy,
+        samples: [s],
+      });
+    }
+  }
+  return windows;
+}
+
+/** Made or missed, from where the motion lived in the rim box. The net hangs
+    in the lower half, so a make concentrates difference-energy low; a rim-out
+    keeps it high. Crude on purpose — the reviewer flips it with one key. */
+export function scoreMakeMiss(samples: MotionSample[]): {
+  made: boolean;
+  lean: number; // 0 (coin flip) .. 1 (unambiguous)
+} {
+  const total = samples.reduce((sum, s) => sum + s.energy, 0);
+  if (total <= 0) return { made: false, lean: 0 };
+  const lowerShare =
+    samples.reduce((sum, s) => sum + (s.centroidY >= 0.5 ? s.energy : 0), 0) / total;
+  return { made: lowerShare >= 0.5, lean: Math.min(1, Math.abs(lowerShare - 0.5) * 2) };
+}
+
+/** How sure the scan is, 0..1. Grows with how far the peak cleared the
+    baseline and with how decisive the make/miss lean is — and is capped
+    below the bulk-confirm band, because a motion heuristic must never be
+    confirmable without a human looking at it. */
+export function scanConfidence(
+  peak: number,
+  threshold: number,
+  lean: number,
+): number {
+  const strength = Math.tanh(Math.max(0, peak / threshold - 1));
+  const c = 0.3 + 0.3 * strength + 0.2 * lean;
+  return Math.min(0.8, Math.max(0.2, Math.round(c * 100) / 100));
+}
+
+export interface ScanCandidate {
+  type: "fg2_made" | "fg2_miss";
+  ts_ms: number;
+  confidence: number;
+  payload: Record<string, unknown>;
+}
+
+/** Samples in, ingestable candidates out. The whole scan pipeline. */
+export function candidatesFromScan(
+  samples: MotionSample[],
+  opts: ScanOptions = {},
+): ScanCandidate[] {
+  const { maxCandidates } = { ...SCAN_DEFAULTS, ...opts };
+  const threshold = scanThreshold(samples, opts);
+  const windows = findMotionWindows(samples, opts);
+  const strongest = [...windows]
+    .sort((a, b) => b.peak - a.peak)
+    .slice(0, maxCandidates);
+
+  return strongest
+    .sort((a, b) => a.peakMs - b.peakMs)
+    .map((w) => {
+      const { made, lean } = scoreMakeMiss(w.samples);
+      return {
+        type: made ? ("fg2_made" as const) : ("fg2_miss" as const),
+        ts_ms: Math.round(w.peakMs),
+        confidence: scanConfidence(w.peak, threshold, lean),
+        payload: {
+          scanner: "browser-motion",
+          peak_energy: Math.round(w.peak * 1000) / 1000,
+          window_ms: [Math.round(w.startMs), Math.round(w.endMs)],
+          samples: w.samples.length,
+        },
+      };
+    });
+}
 
 /* --------------------------------------------------------------- language -- */
 

@@ -2,18 +2,15 @@
 
 import Link from "next/link";
 import type { ReactNode } from "react";
-import { useActionState } from "react";
 import { FormError } from "@/components/ui";
 import type { RecordingRow as Recording } from "@core/types";
 import { formatFilmClock } from "@core/vision";
-import { deleteRecording, queueRecording, type ActionState } from "./actions";
-
-const initial: ActionState = { error: null };
+import { deleteRecording } from "./actions";
 
 /** Status copy the admin can act on, not a machine word. No green, no amber
     — ink for settled, red for anything that needs a hand (DESIGN.md). */
 const STATUS: Record<string, { label: string; tone: "ink" | "accent" | "quiet" }> = {
-  uploading: { label: "Needs a rim box", tone: "quiet" },
+  uploading: { label: "Ready to scan", tone: "quiet" },
   queued: { label: "Queued", tone: "quiet" },
   processing: { label: "Processing", tone: "quiet" },
   review: { label: "Ready to review", tone: "accent" },
@@ -34,12 +31,8 @@ export function RecordingRow({
   recording: Recording;
   matchup: ReactNode;
 }) {
-  const [state, formAction, pending] = useActionState(queueRecording, initial);
   const status = STATUS[recording.status] ?? STATUS.uploading;
   const days = daysUntil(recording.delete_after);
-  const canQueue =
-    Boolean(recording.storage_path) &&
-    (recording.status === "uploading" || recording.status === "failed");
 
   return (
     <li className="row space-y-2 px-4 py-3">
@@ -73,18 +66,6 @@ export function RecordingRow({
         >
           {recording.status === "review" ? "Review" : "Open"}
         </Link>
-        {canQueue ? (
-          <form action={formAction}>
-            <input type="hidden" name="slug" value={slug} />
-            <input type="hidden" name="recording_id" value={recording.id} />
-            <button
-              disabled={pending}
-              className="min-h-11 rounded-full bg-paper px-4 text-sm font-semibold text-ink ring-1 ring-rule hover:bg-surface disabled:opacity-40"
-            >
-              {pending ? "Queueing…" : "Process"}
-            </button>
-          </form>
-        ) : null}
         <form action={deleteRecording}>
           <input type="hidden" name="slug" value={slug} />
           <input type="hidden" name="recording_id" value={recording.id} />
@@ -94,7 +75,6 @@ export function RecordingRow({
         </form>
       </div>
 
-      <FormError message={state.error} />
       {recording.error ? <FormError message={recording.error} /> : null}
 
       <p className="text-[13px] text-ink-faint">

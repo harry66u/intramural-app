@@ -967,18 +967,32 @@ const rosterUsers = (
 ).rows.map((r) => r.user_id);
 assert(rosterUsers.length > 0, `the game has ${rosterUsers.length} rostered players`);
 
-const missingBefore = (
-  await db.query(`select * from missing_consents($1)`, [recording.id])
-).rows;
+// Consent is recorded at join (0014): every rostered player already has a
+// 'league_join' consent row, so the gate opens by default…
 assert(
-  missingBefore.length === rosterUsers.length,
-  "missing_consents() names every player with nothing on file",
+  (
+    await one(
+      `select count(*)::int as c from consents
+       where league_id = $1 and user_id = any($2) and source = 'league_join' and revoked_at is null`,
+      [league.id, rosterUsers],
+    )
+  ).c === rosterUsers.length,
+  "joining the league recorded a film consent for every rostered player",
+);
+assert(
+  (await db.query(`select * from missing_consents($1)`, [recording.id])).rows.length === 0,
+  "nobody is missing before anyone touches anything — consent came with the join",
+);
+
+// …and revoking one player closes it again, by name.
+await db.query(
+  `update consents set revoked_at = now() where league_id = $1 and user_id = $2`,
+  [league.id, uid(4)],
 );
 assert(
   await rejects(`update recordings set status = 'queued' where id = $1`, [recording.id]),
-  "processing is blocked while any rostered player has no film consent",
+  "one revoked player on the roster blocks processing",
 );
-
 let gateMessage = "";
 try {
   await db.query(`select assert_recording_consent($1)`, [recording.id]);
@@ -986,20 +1000,22 @@ try {
   gateMessage = err.message;
 }
 assert(
-  gateMessage.includes("Player Number") && gateMessage.includes("consent"),
-  "the gate names the players it is waiting on, not just 'denied'",
+  gateMessage.includes("Player Number4") && gateMessage.includes("consent"),
+  "the gate names the revoked player, not just 'denied'",
+);
+assert(
+  await rejects(
+    `select ingest_detected_events($1, 'v0.1', '[]'::jsonb)`,
+    [recording.id],
+  ),
+  "ingest re-checks the gate too — a mid-run revocation stops the data itself",
 );
 
-// grant consent for everyone on both rosters
-for (const u of rosterUsers) {
-  await db.query(
-    `insert into consents (league_id, user_id, granted_by) values ($1, $2, $3)`,
-    [league.id, u, uid(1)],
-  );
-}
-assert(
-  (await db.query(`select * from missing_consents($1)`, [recording.id])).rows.length === 0,
-  "nobody is missing once consent is on file for the whole roster",
+// the school re-collects the form; re-granting reopens the gate
+await db.query(
+  `update consents set revoked_at = null, granted_at = now(), granted_by = $3
+   where league_id = $1 and user_id = $2`,
+  [league.id, uid(4), uid(1)],
 );
 await db.query(`update recordings set status = 'queued' where id = $1`, [recording.id]);
 assert(
@@ -1007,6 +1023,33 @@ assert(
     .consent_verified === true,
   "queueing stamps consent_verified — the gate is what sets it, never the client",
 );
+
+// re-joining must never resurrect a revoked consent
+await asOwner();
+await db.query(
+  `update consents set revoked_at = now() where league_id = $1 and user_id = $2`,
+  [league.id, uid(9)],
+);
+await db.query(
+  `update league_members set status = 'removed' where league_id = $1 and user_id = $2`,
+  [league.id, uid(9)],
+);
+await db.query(
+  `update league_members set status = 'active' where league_id = $1 and user_id = $2`,
+  [league.id, uid(9)],
+);
+assert(
+  (await one(
+    `select revoked_at from consents where league_id = $1 and user_id = $2`,
+    [league.id, uid(9)],
+  )).revoked_at !== null,
+  "re-activating a membership does NOT resurrect a revoked consent",
+);
+await db.query(
+  `update consents set revoked_at = null where league_id = $1 and user_id = $2`,
+  [league.id, uid(9)],
+);
+await asAuthenticated(1);
 
 // -- film is admin-only
 await asAuthenticated(5); // an ordinary player in this league
@@ -1016,10 +1059,11 @@ assert(
 );
 assert(
   await rejects(
-    `insert into consents (league_id, user_id, granted_by) values ($1, $2, $2)`,
+    `update consents set revoked_at = null, source = 'school_form'
+     where league_id = $1 and user_id = $2`,
     [league.id, uid(5)],
   ),
-  "a player cannot grant themselves film consent",
+  "a player cannot edit consent rows — grants and revocations are admin-only",
 );
 assert(
   (await one(

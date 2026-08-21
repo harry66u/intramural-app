@@ -35,14 +35,16 @@ The full league loop works end to end:
 - **Trades & social** — captain proposals, accept/decline, commissioner
   approve/veto (or league auto-approve), roster-size validation, audit log,
   auto feed posts (finals, trades), announcements, in-app notification inbox
-- **Film (Intramural Vision, phase V0)** — game film uploaded from the
-  browser, a rim box dragged onto the video, a consent gate the database
-  enforces, and a keyboard-driven review room where an admin confirms,
-  edits, or rejects candidate events, shakiest call first. Confirmed calls
-  promote into `game_events`, so standings and leaders recompute untouched.
-  Video auto-deletes after 30 days; the stats stay. The GPU pipeline that
-  produces the candidates is not built — [`docs/VISION.md`](docs/VISION.md)
-  has the contract and the reasoning.
+- **Film (Intramural Vision)** — game film uploaded from the browser, a rim
+  box dragged onto the video, and an **in-browser scanner** that plays the
+  film at 8× and finds the moments a ball meets the rim — no GPU, no extra
+  service. Candidates land in a keyboard-driven review room (confirm, edit,
+  or reject, shakiest call first); confirmed calls promote into
+  `game_events`, so standings and leaders recompute untouched. Film consent
+  is recorded when a player joins the league, revoking it blocks processing
+  at the database, and video auto-deletes after 30 days while the stats
+  stay. A GPU worker can replace the browser scanner later by speaking the
+  same two RPCs — [`docs/VISION.md`](docs/VISION.md) has the contract.
 
 Deferred (schema often already in place): auction drafts, availability
 date-overrides UI, web-push delivery (subscriptions table exists; in-app

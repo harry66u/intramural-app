@@ -18,6 +18,15 @@ export default async function JoinPage({
       />
       <div className="card max-w-md p-6 sm:p-8">
         <JoinForm defaultCode={code} />
+        <p className="mt-4 text-sm text-ink-muted">
+          Joining records your film consent for league game video — leagues
+          can film games and turn them into stats. Your commissioner can
+          revoke it for you at any time, and the{" "}
+          <a href="/privacy" className="underline underline-offset-4">
+            privacy policy
+          </a>{" "}
+          says exactly what that covers.
+        </p>
       </div>
     </div>
   );
