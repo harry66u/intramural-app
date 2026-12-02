@@ -2,6 +2,8 @@ import type { Metadata } from "next";
 import Link from "next/link";
 import { DemoLeagueButton } from "@/components/demo-league-button";
 import { GameCard } from "@/components/game-card";
+import { LatestResults, LiveNow } from "@/components/scoreboard";
+import { ScoreboardRefresher } from "@/components/scoreboard-refresher";
 import {
   IconArrowRight,
   IconCalendar,
@@ -24,8 +26,10 @@ import { getMyName, requireUser } from "@/lib/auth";
 import {
   getMyLastStatLine,
   getMyNextGame,
+  getMyScoreboardGames,
   getMyTeams,
 } from "@/lib/data";
+import { pickScoreboard } from "@core/scoreboard";
 import { getMyLeagues, getShelvedLeagues, sportLabel } from "@/lib/leagues";
 import { createClient } from "@/lib/supabase/server";
 
@@ -49,14 +53,19 @@ export default async function DashboardPage({
   // opportunistic hard-purge of leagues past their 30-day recovery window —
   // no cron on the free tier, and the exact purge hour doesn't matter
   await supabase.rpc("purge_expired_leagues");
-  const [name, leagues, shelved, myTeams, nextGame, lastLine] = await Promise.all([
-    getMyName(),
-    getMyLeagues(),
-    getShelvedLeagues(),
-    getMyTeams(user.id),
-    getMyNextGame(user.id),
-    getMyLastStatLine(user.id),
-  ]);
+  const [name, leagues, shelved, myTeams, nextGame, lastLine, scoreboardGames] =
+    await Promise.all([
+      getMyName(),
+      getMyLeagues(),
+      getShelvedLeagues(),
+      getMyTeams(user.id),
+      getMyNextGame(user.id),
+      getMyLastStatLine(user.id),
+      getMyScoreboardGames(),
+    ]);
+  const scoreboard = pickScoreboard(scoreboardGames);
+  // Only name the league on a card when there is more than one to tell apart.
+  const multiLeague = new Set(scoreboardGames.map((g) => g.league_slug)).size > 1;
   const firstName = name.split(" ")[0];
 
   // pending actions: live drafts in my leagues + missing availability
@@ -118,6 +127,9 @@ export default async function DashboardPage({
           </>
         }
       />
+
+      <ScoreboardRefresher live={scoreboard.live.length > 0} />
+      <LiveNow games={scoreboard.live} showLeague={multiLeague} />
 
       {pending.length > 0 ? (
         <section className="card border-l-4 border-accent p-4">
@@ -199,6 +211,8 @@ export default async function DashboardPage({
           )}
         </section>
       </div>
+
+      <LatestResults games={scoreboard.recent} showLeague={multiLeague} />
 
       {/* My leagues */}
       <section className="card p-5 sm:p-6">

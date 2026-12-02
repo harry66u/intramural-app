@@ -878,3 +878,59 @@ export async function getFilmUrl(
     .createSignedUrl(storagePath, expiresIn);
   return data?.signedUrl ?? null;
 }
+
+/* -------------------------------------------------------------- scoreboard --
+   Live games and fresh finals across every league I belong to — the front
+   page of the dashboard. RLS already scopes `games` to my leagues; this only
+   drops archived/deleted ones and tags each game with where it lives. */
+
+export type ScoreboardRow = GameRow & { league_slug: string; league_name: string };
+
+export async function getMyScoreboardGames(days = 14): Promise<ScoreboardRow[]> {
+  const supabase = await createClient();
+  const cutoff = new Date(Date.now() - days * 86_400_000).toISOString().slice(0, 10);
+  const select = `${GAME_SELECT},
+    season:seasons(league:leagues(slug, name, archived_at, deleted_at))`;
+
+  const [live, finals] = await Promise.all([
+    supabase.from("games").select(select).eq("status", "live").limit(30),
+    supabase
+      .from("games")
+      .select(select)
+      .in("status", ["final", "forfeit"])
+      .gte("scheduled_date", cutoff)
+      .order("scheduled_date", { ascending: false })
+      .limit(24),
+  ]);
+
+  type Raw = GameRow & {
+    season: {
+      league: {
+        slug: string;
+        name: string;
+        archived_at: string | null;
+        deleted_at: string | null;
+      } | null;
+    } | null;
+  };
+  const rows = [...((live.data as unknown as Raw[]) ?? []), ...((finals.data as unknown as Raw[]) ?? [])];
+  return rows
+    .filter((r) => r.season?.league && !r.season.league.archived_at && !r.season.league.deleted_at)
+    .map(({ season, ...game }) => ({
+      ...(game as GameRow),
+      league_slug: season!.league!.slug,
+      league_name: season!.league!.name,
+    }));
+}
+
+/** Live games in a season — cheap enough for the league layout to call on
+    every tab, so the LIVE pill follows you around the league. */
+export async function getLiveGames(seasonId: string): Promise<GameRow[]> {
+  const supabase = await createClient();
+  const { data } = await supabase
+    .from("games")
+    .select(GAME_SELECT)
+    .eq("season_id", seasonId)
+    .eq("status", "live");
+  return (data as unknown as GameRow[]) ?? [];
+}

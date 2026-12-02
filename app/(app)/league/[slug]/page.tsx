@@ -2,6 +2,8 @@ import Link from "next/link";
 import { notFound } from "next/navigation";
 import { CopyButton } from "@/components/copy-button";
 import { GameCard } from "@/components/game-card";
+import { LatestResults, LiveNow } from "@/components/scoreboard";
+import { ScoreboardRefresher } from "@/components/scoreboard-refresher";
 import { IconArrowRight, IconBall, IconCalendar, IconPlus, IconTrophy } from "@/components/icons";
 import { StandingsTable } from "@/components/standings-table";
 import { Avatar, EmptyState } from "@/components/ui";
@@ -16,6 +18,7 @@ import {
   getTeams,
 } from "@/lib/data";
 import { isLeagueAdmin } from "@core/league-constants";
+import { pickScoreboard } from "@core/scoreboard";
 import { aggregateLines, perGame } from "@core/stats";
 import { FeedComposer } from "./feed-composer";
 
@@ -94,8 +97,21 @@ export default async function LeagueOverviewPage({
     .slice(0, 3);
 
   const captainTeam = teams.find((t) => t.captain_id === user.id) ?? null;
+  const scoreboard = pickScoreboard(games);
 
   return (
+    <div className="space-y-5">
+      <ScoreboardRefresher seasonId={season.id} live={scoreboard.live.length > 0} />
+      <LiveNow
+        games={scoreboard.live}
+        slug={slug}
+        regulationPeriods={season.rules.periods ?? 4}
+      />
+      <LatestResults
+        games={scoreboard.recent}
+        slug={slug}
+        moreHref={`/league/${slug}/schedule`}
+      />
     <div className="grid gap-5 lg:grid-cols-3">
       <div className="space-y-5 lg:col-span-2">
         {/* This week */}
@@ -296,6 +312,7 @@ export default async function LeagueOverviewPage({
           ) : null}
         </section>
       </div>
+    </div>
     </div>
   );
 }

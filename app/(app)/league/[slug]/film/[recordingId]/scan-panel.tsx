@@ -7,7 +7,6 @@ import type { RecordingRow } from "@core/types";
 import {
   candidatesFromScan,
   denormalizeRoi,
-  formatFilmClock,
   type MotionSample,
 } from "@core/vision";
 import { beginScan, ingestScanEvents, reportScanProgress } from "../actions";
