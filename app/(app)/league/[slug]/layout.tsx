@@ -1,8 +1,9 @@
 import { notFound } from "next/navigation";
 import { resetDemoLeague } from "@/app/(app)/actions";
 import { LeagueNav } from "@/components/league-nav";
+import { LivePill } from "@/components/scoreboard";
 import { Button } from "@/components/ui";
-import { getActiveSeason, getLeague } from "@/lib/data";
+import { getActiveSeason, getLeague, getLiveGames } from "@/lib/data";
 import { isLeagueAdmin, sportLabel } from "@core/league-constants";
 
 export default async function LeagueLayout({
@@ -16,6 +17,7 @@ export default async function LeagueLayout({
   const league = await getLeague(slug);
   if (!league) notFound();
   const season = await getActiveSeason(league.id);
+  const liveGames = season ? await getLiveGames(season.id) : [];
 
   return (
     <div className="space-y-4">
@@ -53,9 +55,12 @@ export default async function LeagueLayout({
             </p>
           </div>
         </div>
-        {season ? (
-          <span className="chip capitalize">{season.status}</span>
-        ) : null}
+        <div className="flex flex-wrap items-center gap-2">
+          <LivePill games={liveGames} slug={league.slug} />
+          {season ? (
+            <span className="chip capitalize">{season.status}</span>
+          ) : null}
+        </div>
       </header>
       <LeagueNav slug={league.slug} admin={isLeagueAdmin(league.role)} />
       {children}
