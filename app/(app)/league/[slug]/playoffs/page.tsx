@@ -12,8 +12,29 @@ import {
 } from "@/lib/data";
 import { hasPlayIn, roundName } from "@core/bracket";
 import { isLeagueAdmin } from "@core/league-constants";
+import {
+  seriesLengthFor,
+  seriesState,
+  seriesSummary,
+  type SeriesLength,
+  type SeriesState,
+} from "@core/series";
 import type { BracketNodeRow, GameRow, TeamRow } from "@core/types";
-import { GenerateBracketForm, ResetBracketForm } from "./playoff-forms";
+import { catchUpBracket } from "../actions";
+import { GenerateBracketForm, ResetBracketForm, SeriesLengthForm } from "./playoff-forms";
+
+/** A slot's series — null until both teams are known and a game exists. The
+    bracket's home side is the higher seed. Order of games doesn't matter:
+    wins are a count. */
+function slotSeries(
+  bestOf: SeriesLength,
+  high: string | null,
+  low: string | null,
+  slotGames: GameRow[],
+): { state: SeriesState; high: string; low: string } | null {
+  if (!high || !low || slotGames.length === 0) return null;
+  return { state: seriesState(bestOf, high, low, slotGames), high, low };
+}
 
 export const metadata: Metadata = { title: "Playoffs" };
 
@@ -24,6 +45,8 @@ function NodeCard({
   games,
   nodesById,
   slug,
+  bestOf,
+  slotGames,
 }: {
   node: BracketNodeRow;
   seeds: string[];
@@ -31,6 +54,9 @@ function NodeCard({
   games: Map<string, GameRow>;
   nodesById: Map<string, BracketNodeRow>;
   slug: string;
+  bestOf: SeriesLength;
+  /** Every game in this slot — one per game of its series. */
+  slotGames: GameRow[];
 }) {
   const resolve = (src: string): { teamId: string | null; label: string } => {
     if (src === "bye") return { teamId: null, label: "Bye" };
@@ -64,6 +90,7 @@ function NodeCard({
   const home = resolve(node.home_source);
   const away = resolve(node.away_source);
   const game = node.game_id ? games.get(node.game_id) : undefined;
+  const series = slotSeries(bestOf, home.teamId, away.teamId, slotGames);
 
   const line = (side: { teamId: string | null; label: string }, score?: number) => {
     const winner = node.winner_team_id && side.teamId === node.winner_team_id;
@@ -88,21 +115,54 @@ function NodeCard({
     );
   };
 
+  const when = (g: GameRow) =>
+    g.status === "final" || g.status === "forfeit"
+      ? "Final"
+      : g.status === "live"
+        ? "Live now"
+        : g.scheduled_date
+          ? new Date(`${g.scheduled_date}T00:00:00`).toLocaleDateString("en-US", { month: "short", day: "numeric" })
+          : "Not yet scheduled";
+
+  // In a series the card shows games won, not one game's points; the slot's
+  // game_id is the game being played next, so the card links there.
+  const winsFor = (teamId: string | null) =>
+    !series || !teamId
+      ? undefined
+      : teamId === series.high
+        ? series.state.highWins
+        : teamId === series.low
+          ? series.state.lowWins
+          : undefined;
+
   const inner = (
     <div className="w-52 shrink-0 space-y-1.5 rounded-panel bg-paper p-2.5 sm:w-56">
-      {line(home, game && game.status !== "scheduled" ? game.home_score : undefined)}
-      {line(away, game && game.status !== "scheduled" ? game.away_score : undefined)}
-      {game ? (
-        <p className="px-1 text-[11px] font-medium text-ink-faint">
-          {game.status === "final"
-            ? "Final"
-            : game.status === "live"
-              ? "Live now"
-              : game.scheduled_date
-                ? new Date(`${game.scheduled_date}T00:00:00`).toLocaleDateString("en-US", { month: "short", day: "numeric" })
-                : "Not yet scheduled"}
-        </p>
-      ) : null}
+      {bestOf > 1 ? (
+        <>
+          {line(home, winsFor(home.teamId))}
+          {line(away, winsFor(away.teamId))}
+          <p className="px-1 text-[11px] font-medium text-ink-faint">
+            {series
+              ? seriesSummary(
+                  series.state,
+                  teams.get(series.high)?.abbrev ?? "Higher seed",
+                  teams.get(series.low)?.abbrev ?? "Lower seed",
+                )
+              : `Best of ${bestOf}`}
+            {game && !node.winner_team_id
+              ? ` · Game ${series ? series.state.played + 1 : 1}: ${when(game)}`
+              : ""}
+          </p>
+        </>
+      ) : (
+        <>
+          {line(home, game && game.status !== "scheduled" ? game.home_score : undefined)}
+          {line(away, game && game.status !== "scheduled" ? game.away_score : undefined)}
+          {game ? (
+            <p className="px-1 text-[11px] font-medium text-ink-faint">{when(game)}</p>
+          ) : null}
+        </>
+      )}
     </div>
   );
 
@@ -133,6 +193,10 @@ export default async function PlayoffsPage({
       </div>
     );
   }
+
+  // A playoff final entered by a non-admin scorekeeper can't move the bracket
+  // (RLS: only admins write games and slots). An admin's visit settles it.
+  if (admin) await catchUpBracket(season.id);
 
   const [nodes, teamList, games] = await Promise.all([
     getBracketNodes(season.id),
@@ -175,6 +239,16 @@ export default async function PlayoffsPage({
   const champion =
     nodes.find((n) => n.round === maxRound)?.winner_team_id ?? null;
 
+  // Each slot's games — a best-of series puts several in one slot.
+  const gamesBySlot = new Map<string, GameRow[]>();
+  for (const g of games) {
+    if (!g.bracket_node_id) continue;
+    const list = gamesBySlot.get(g.bracket_node_id) ?? [];
+    list.push(g);
+    gamesBySlot.set(g.bracket_node_id, list);
+  }
+  const lengthOf = (round: number) => seriesLengthFor(round, season.playoff_format);
+
   return (
     <div className="space-y-5">
       {champion ? (
@@ -195,6 +269,11 @@ export default async function PlayoffsPage({
             <div key={round} className="flex flex-col gap-4">
               <h3 className="text-xs font-bold uppercase tracking-wide text-ink-faint">
                 {roundName(round, maxRound, playIn)}
+                {lengthOf(round) > 1 ? (
+                  <span className="mt-0.5 block font-medium normal-case tracking-normal">
+                    Best of {lengthOf(round)}
+                  </span>
+                ) : null}
               </h3>
               <div className="flex flex-1 flex-col justify-around gap-4">
                 {nodes
@@ -208,6 +287,8 @@ export default async function PlayoffsPage({
                       games={gameById}
                       nodesById={nodesById}
                       slug={slug}
+                      bestOf={lengthOf(round)}
+                      slotGames={gamesBySlot.get(node.id) ?? []}
                     />
                   ))}
               </div>
@@ -215,9 +296,37 @@ export default async function PlayoffsPage({
           ))}
         </div>
         <p className="mt-4 border-t border-rule pt-3.5 text-[12.5px] text-ink-muted">
-          Winners advance automatically when playoff games go final. Playoff
-          games are scheduled from the Schedule tab like any other game.
+          Winners advance automatically when playoff games go final — in a series,
+          once a team has the wins it needs, and until then each final schedules
+          the next game. Playoff games are scheduled from the Schedule tab like any
+          other game.
         </p>
+        {admin ? (
+          <div className="mt-4 space-y-3 border-t border-rule pt-4">
+            <div>
+              <p className="text-[15px] font-semibold">Series length</p>
+              <p className="max-w-[60ch] text-[14px] text-ink-body">
+                Make any round a best of 3, 5 or 7. The higher seed hosts games 1, 2,
+                5 and 7. You can lengthen a round mid-series, but not shorten it past
+                a win someone already has.
+              </p>
+            </div>
+            {rounds.map((round) => {
+              const roundNodes = nodes.filter((n) => n.round === round);
+              return (
+                <SeriesLengthForm
+                  key={round}
+                  slug={slug}
+                  seasonId={season.id}
+                  round={round}
+                  roundLabel={roundName(round, maxRound, playIn)}
+                  bestOf={lengthOf(round)}
+                  locked={roundNodes.some((n) => n.winner_team_id)}
+                />
+              );
+            })}
+          </div>
+        ) : null}
         {admin && untouched ? (
           <div className="mt-4 border-t border-rule pt-4">
             <p className="mb-3 max-w-[60ch] text-[14px] text-ink-body">

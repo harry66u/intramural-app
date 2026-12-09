@@ -12,6 +12,14 @@ import {
   withOneOnOne,
 } from "@core/standings";
 import { buildBracket, maxPlayIn } from "@core/bracket";
+import {
+  canChangeSeriesLength,
+  isSeriesLength,
+  seriesLengthFor,
+  seriesState,
+  withSeriesLength,
+  type SeriesGame,
+} from "@core/series";
 import { createClient, isSupabaseConfigured } from "@/lib/supabase/server";
 import { generateGameRecap } from "@/lib/ai/recap";
 import { postAnnouncement as fanOutAnnouncement } from "@/lib/announce";
@@ -1646,11 +1654,11 @@ export async function finalizeGame(
     });
   }
 
+  // A playoff final moves its series on: either someone now has the wins
+  // the round needs (advance them) or the next game of the series is
+  // scheduled. A best of 1 — the default — is decided by this game alone.
   if (game.is_playoff && game.bracket_node_id) {
-    await advanceBracketAfterFinal(game.season_id, game.bracket_node_id, {
-      winner:
-        box.homeScore >= box.awayScore ? game.home_team_id : game.away_team_id,
-    });
+    await progressSeries(game.season_id, game.bracket_node_id);
   }
 
   // The recap, written from the stat lines that were just materialized.
@@ -1706,6 +1714,140 @@ export async function abandonGame(
 }
 
 /* --------------------------------- playoffs --------------------------------- */
+
+/** Every game in one bracket slot, oldest first. Game 1's home side is the
+    higher seed — the bracket always places it there — so the series' seeds
+    come from that game rather than re-resolving the bracket. */
+async function slotGames(
+  supabase: Awaited<ReturnType<typeof createClient>>,
+  nodeId: string,
+): Promise<(SeriesGame & { id: string })[]> {
+  const { data } = await supabase
+    .from("games")
+    .select("id, home_team_id, away_team_id, home_score, away_score, status, created_at")
+    .eq("bracket_node_id", nodeId)
+    .order("created_at", { ascending: true });
+  return (data ?? []) as unknown as (SeriesGame & { id: string })[];
+}
+
+/**
+ * After a playoff final: settle the slot's series, or schedule its next game.
+ * The series length comes from the season's playoff_format for the slot's
+ * round, so a best of 1 (the default) advances on this one game exactly as
+ * before series existed.
+ */
+async function progressSeries(seasonId: string, nodeId: string) {
+  const supabase = await createClient();
+  const [{ data: node }, { data: season }, games] = await Promise.all([
+    supabase.from("bracket_nodes").select("id, round, winner_team_id").eq("id", nodeId).maybeSingle(),
+    supabase.from("seasons").select("num_weeks, playoff_format").eq("id", seasonId).single(),
+    slotGames(supabase, nodeId),
+  ]);
+  if (!node || node.winner_team_id || games.length === 0) return;
+
+  const bestOf = seriesLengthFor(node.round as number, season?.playoff_format);
+  const state = seriesState(bestOf, games[0].home_team_id, games[0].away_team_id, games);
+
+  if (state.winner) {
+    await advanceBracketAfterFinal(seasonId, nodeId, { winner: state.winner });
+    return;
+  }
+  if (state.next) {
+    const { data: g } = await supabase
+      .from("games")
+      .insert({
+        season_id: seasonId,
+        week: (season?.num_weeks ?? 0) + (node.round as number),
+        home_team_id: state.next.homeTeamId,
+        away_team_id: state.next.awayTeamId,
+        is_playoff: true,
+        bracket_node_id: nodeId,
+      })
+      .select("id")
+      .single();
+    // The slot's game_id always points at the game being played next, so
+    // the bracket card links to it.
+    if (g) await supabase.from("bracket_nodes").update({ game_id: g.id }).eq("id", nodeId);
+  }
+}
+
+/**
+ * Bring every undecided slot up to date: advance a series that has its
+ * winner, schedule a series game that's missing. Only an admin can write
+ * games and bracket slots (RLS), so a final entered by a non-admin
+ * scorekeeper can't move the bracket itself — the Playoffs page runs this
+ * for admins, which settles anything left behind. Idempotent: a slot that's
+ * already current is left alone.
+ */
+export async function catchUpBracket(seasonId: string): Promise<void> {
+  if (!isSupabaseConfigured()) return;
+  const supabase = await createClient();
+  const { data: nodes } = await supabase
+    .from("bracket_nodes")
+    .select("id")
+    .eq("season_id", seasonId)
+    .is("winner_team_id", null)
+    .order("round");
+  for (const n of nodes ?? []) await progressSeries(seasonId, n.id as string);
+}
+
+/** Set how many games a playoff round's series is: best of 1, 3, 5 or 7.
+    Changeable mid-round as long as it can't retroactively decide a series. */
+export async function setSeriesLengthAction(
+  _prev: ActionState,
+  formData: FormData,
+): Promise<ActionState> {
+  if (!isSupabaseConfigured()) return { error: NOT_CONFIGURED };
+  const seasonId = str(formData, "season_id");
+  const slug = str(formData, "slug");
+  const round = parseInt(str(formData, "round"), 10);
+  const bestOf = parseInt(str(formData, "best_of"), 10);
+  if (!Number.isInteger(round) || round < 1) return { error: "Pick a round." };
+  if (!isSeriesLength(bestOf)) return { error: "A series is best of 1, 3, 5 or 7." };
+
+  const supabase = await createClient();
+  const { data: season } = await supabase
+    .from("seasons")
+    .select("league_id, playoff_format")
+    .eq("id", seasonId)
+    .maybeSingle();
+  if (!season) return { error: "That season no longer exists — refresh the page." };
+  const { data: admin } = await supabase.rpc("is_league_admin", { p_league: season.league_id });
+  if (!admin) return { error: "Only the commissioner or a league admin can set series lengths." };
+
+  const { data: nodes } = await supabase
+    .from("bracket_nodes")
+    .select("id, winner_team_id")
+    .eq("season_id", seasonId)
+    .eq("round", round);
+  if (!nodes?.length) return { error: "That round isn't in the bracket." };
+
+  const states = await Promise.all(
+    nodes.map(async (n) => {
+      const games = await slotGames(supabase, n.id as string);
+      if (games.length === 0) {
+        return { winner: (n.winner_team_id as string | null) ?? null, highWins: 0, lowWins: 0 };
+      }
+      const s = seriesState(bestOf, games[0].home_team_id, games[0].away_team_id, games);
+      // A slot already settled under the old length stays settled.
+      return { ...s, winner: (n.winner_team_id as string | null) ?? null };
+    }),
+  );
+  const check = canChangeSeriesLength(bestOf, states);
+  if (!check.ok) return { error: check.reason };
+
+  const { error } = await supabase
+    .from("seasons")
+    .update({ playoff_format: withSeriesLength(season.playoff_format, round, bestOf) })
+    .eq("id", seasonId);
+  if (error) return { error: error.message };
+
+  revalidateLeague(slug);
+  return {
+    error: null,
+    notice: bestOf === 1 ? "That round is single games." : `That round is now best of ${bestOf}.`,
+  };
+}
 
 async function advanceBracketAfterFinal(
   seasonId: string,
