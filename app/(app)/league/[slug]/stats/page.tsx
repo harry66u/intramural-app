@@ -123,7 +123,7 @@ export default async function StatsPage({
             title={phase === "playoffs" ? "No playoff stats yet" : "No stats yet"}
             body={
               phase === "playoffs"
-                ? "Playoff leaders fill in after the first play-in or playoff game goes final. They are kept apart from the regular season."
+                ? "Playoff leaders fill in after the first playoff game goes final. They are kept apart from the regular season, and the play-in counts toward neither."
                 : "Leaderboards fill in after the first tracked game goes final."
             }
           />
