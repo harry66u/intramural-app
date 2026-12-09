@@ -5,6 +5,7 @@ import { cache } from "react";
 import { createClient } from "@/lib/supabase/server";
 import { getUser } from "@/lib/auth";
 import type { LeagueRole } from "@core/league-constants";
+import type { StatPhase } from "@core/phase";
 import type {
   AvailabilityRow,
   BracketNodeRow,
@@ -582,8 +583,15 @@ export async function getLineups(gameId: string): Promise<LineupRow[]> {
 
 /* --------------------------------- stats --------------------------------- */
 
+/**
+ * Every player's stat lines for one phase of the season. Regular season by
+ * default: leaders, team pages, awards and the overview are all about the
+ * regular season, and play-in/playoff games (`is_playoff`) are a separate
+ * book that is never added into it.
+ */
 export async function getSeasonPlayerStats(
   seasonId: string,
+  phase: StatPhase = "regular",
 ): Promise<
   (PlayerGameStatRow & { user_id: string; avatar_url: string | null })[]
 > {
@@ -592,6 +600,7 @@ export async function getSeasonPlayerStats(
     .from("games")
     .select("id")
     .eq("season_id", seasonId)
+    .eq("is_playoff", phase === "playoffs")
     .in("status", ["final", "forfeit"]);
   const ids = (games ?? []).map((g) => g.id as string);
   if (ids.length === 0) return [];

@@ -9,12 +9,43 @@ import {
   getSeasonPlayerStats,
   getTeamsWithRosters,
 } from "@/lib/data";
+import { PHASES, parsePhase, phaseLabel, type StatPhase } from "@core/phase";
 import {
   aggregateLines,
   perGame,
   type SeasonTotals,
 } from "@core/stats";
 import { SeasonTable } from "./season-table";
+
+/** Regular season | Playoffs. Links, not state: the view is shareable and
+    renders on the server. */
+function PhaseSwitch({ slug, phase }: { slug: string; phase: StatPhase }) {
+  return (
+    <nav aria-label="Season phase" className="flex gap-1 rounded-full bg-surface p-1.5 sm:w-fit">
+      {PHASES.map((p) => {
+        const active = p.value === phase;
+        return (
+          <Link
+            key={p.value}
+            href={
+              p.value === "regular"
+                ? `/league/${slug}/stats`
+                : `/league/${slug}/stats?phase=${p.value}`
+            }
+            aria-current={active ? "page" : undefined}
+            className={
+              active
+                ? "inline-flex min-h-11 flex-1 items-center justify-center rounded-full bg-ink px-5 text-sm font-semibold text-surface sm:flex-none"
+                : "inline-flex min-h-11 flex-1 items-center justify-center rounded-full px-5 text-[15px] font-medium text-ink-body transition-colors hover:bg-rule hover:text-ink sm:flex-none"
+            }
+          >
+            {p.label}
+          </Link>
+        );
+      })}
+    </nav>
+  );
+}
 
 export const metadata: Metadata = { title: "Stats" };
 
@@ -29,10 +60,13 @@ interface PlayerSeason {
 
 export default async function StatsPage({
   params,
+  searchParams,
 }: {
   params: Promise<{ slug: string }>;
+  searchParams: Promise<{ phase?: string | string[] }>;
 }) {
   const { slug } = await params;
+  const phase = parsePhase((await searchParams).phase);
   const league = await getLeague(slug);
   if (!league) notFound();
   const season = await getActiveSeason(league.id);
@@ -45,7 +79,7 @@ export default async function StatsPage({
   }
 
   const [rows, teams] = await Promise.all([
-    getSeasonPlayerStats(season.id),
+    getSeasonPlayerStats(season.id, phase),
     getTeamsWithRosters(season.id),
   ]);
   const teamById = new Map(teams.map((t) => [t.id, t]));
@@ -81,12 +115,19 @@ export default async function StatsPage({
 
   if (players.length === 0) {
     return (
-      <div className="card p-6">
-        <EmptyState
-          icon={<IconChart size={26} />}
-          title="No stats yet"
-          body="Leaderboards fill in after the first tracked game goes final."
-        />
+      <div className="space-y-5">
+        <PhaseSwitch slug={slug} phase={phase} />
+        <div className="card p-6">
+          <EmptyState
+            icon={<IconChart size={26} />}
+            title={phase === "playoffs" ? "No playoff stats yet" : "No stats yet"}
+            body={
+              phase === "playoffs"
+                ? "Playoff leaders fill in after the first play-in or playoff game goes final. They are kept apart from the regular season."
+                : "Leaderboards fill in after the first tracked game goes final."
+            }
+          />
+        </div>
       </div>
     );
   }
@@ -107,6 +148,7 @@ export default async function StatsPage({
 
   return (
     <div className="space-y-5">
+      <PhaseSwitch slug={slug} phase={phase} />
       <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
         {categories.map((cat) => {
           const top = [...players]
@@ -115,7 +157,11 @@ export default async function StatsPage({
             .slice(0, 5);
           const max = top.length > 0 ? cat.value(top[0]) : 0;
           return (
-            <Panel key={cat.key} eyebrow="Leaders" title={cat.label}>
+            <Panel
+              key={cat.key}
+              eyebrow={phase === "playoffs" ? "Playoff leaders" : "Leaders"}
+              title={cat.label}
+            >
               <ol className="space-y-2.5">
                 {top.map((p) => (
                   <li key={p.userId}>
@@ -146,7 +192,7 @@ export default async function StatsPage({
         })}
       </div>
 
-      <Panel title="Season totals" flush>
+      <Panel title={`${phaseLabel(phase)} totals`} flush>
         <SeasonTable
           slug={slug}
           rows={players.map((p) => ({

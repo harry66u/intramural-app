@@ -3,6 +3,7 @@
  * ports of lib/data.ts, minus anything that only makes sense on a server.
  */
 import { supabase } from "./supabase";
+import type { StatPhase } from "@core/phase";
 import type {
   GameRow,
   NotificationRow,
@@ -237,13 +238,17 @@ export async function getTeamsWithRosters(
   return [...byTeam.values()];
 }
 
+/** One phase of the season's stat lines — regular season by default, so
+    play-in and playoff games never inflate season leaders (see core/phase). */
 export async function getSeasonPlayerStats(
   seasonId: string,
+  phase: StatPhase = "regular",
 ): Promise<PlayerGameStatRow[]> {
   const { data: games } = await supabase
     .from("games")
     .select("id")
     .eq("season_id", seasonId)
+    .eq("is_playoff", phase === "playoffs")
     .in("status", ["final", "forfeit"]);
   const ids = (games ?? []).map((g) => g.id as string);
   if (ids.length === 0) return [];

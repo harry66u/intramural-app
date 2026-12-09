@@ -112,8 +112,11 @@ export default function Home() {
       supabase.from("profiles").select("full_name").eq("id", user.id).maybeSingle(),
       supabase
         .from("player_game_stats")
-        .select("pts")
+        // Regular season only — play-in and playoff lines are their own book
+        // (core/phase) and never fold into a season average.
+        .select("pts, game:games!inner(is_playoff)")
         .eq("user_id", user.id)
+        .eq("game.is_playoff", false)
         .order("created_at", { ascending: false })
         .limit(25),
     ]);
