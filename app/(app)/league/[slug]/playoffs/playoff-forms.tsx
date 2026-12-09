@@ -1,8 +1,14 @@
 "use client";
 
 import { useActionState, useState } from "react";
-import { generateBracketAction, resetBracketAction, type ActionState } from "../actions";
+import {
+  generateBracketAction,
+  resetBracketAction,
+  setSeriesLengthAction,
+  type ActionState,
+} from "../actions";
 import { maxPlayIn, playInMatchups } from "@core/bracket";
+import { SERIES_LENGTHS } from "@core/series";
 import { Button, Field, FormError, FormNotice, Select } from "@/components/ui";
 
 const initial: ActionState = { error: null };
@@ -88,6 +94,72 @@ export function GenerateBracketForm({
       <Button type="submit" disabled={pending} variant="accent">
         {pending ? "Seeding…" : "Generate bracket"}
       </Button>
+    </form>
+  );
+}
+
+/** One round's series length — best of 1, 3, 5 or 7. The server refuses a
+    change that would decide a series retroactively, and says why. */
+export function SeriesLengthForm({
+  slug,
+  seasonId,
+  round,
+  roundLabel,
+  bestOf,
+  locked,
+}: {
+  slug: string;
+  seasonId: string;
+  round: number;
+  roundLabel: string;
+  bestOf: number;
+  /** A series in this round is decided — show the length, no control. */
+  locked: boolean;
+}) {
+  const [state, formAction, pending] = useActionState(setSeriesLengthAction, initial);
+  const [value, setValue] = useState(String(bestOf));
+  return (
+    <form action={formAction} className="space-y-2">
+      <input type="hidden" name="slug" value={slug} />
+      <input type="hidden" name="season_id" value={seasonId} />
+      <input type="hidden" name="round" value={round} />
+      <div className="flex flex-wrap items-center gap-3">
+        <span className="min-w-[8.5rem] text-[15px] font-semibold">{roundLabel}</span>
+        {locked ? (
+          <span className="text-[14px] text-ink-muted">
+            {bestOf === 1 ? "Single game" : `Best of ${bestOf}`} · decided, locked
+          </span>
+        ) : (
+          <>
+            <label htmlFor={`series-${round}`} className="sr-only">
+              Series length for {roundLabel}
+            </label>
+            <Select
+              id={`series-${round}`}
+              name="best_of"
+              value={value}
+              onChange={(e) => setValue(e.target.value)}
+              className="w-40"
+            >
+              {SERIES_LENGTHS.map((n) => (
+                <option key={n} value={n}>
+                  {n === 1 ? "Single game" : `Best of ${n}`}
+                </option>
+              ))}
+            </Select>
+            <Button
+              type="submit"
+              variant="quiet"
+              disabled={pending || value === String(bestOf)}
+              className="!min-h-11 !px-4 !py-2 !text-[14px]"
+            >
+              {pending ? "Saving…" : "Set"}
+            </Button>
+          </>
+        )}
+      </div>
+      <FormError message={state.error} />
+      <FormNotice message={state.notice} />
     </form>
   );
 }
