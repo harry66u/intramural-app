@@ -35,7 +35,7 @@ function PhaseSwitch({ slug, phase }: { slug: string; phase: StatPhase }) {
             aria-current={active ? "page" : undefined}
             className={
               active
-                ? "inline-flex min-h-11 flex-1 items-center justify-center rounded-full bg-ink px-5 text-sm font-semibold text-surface sm:flex-none"
+                ? "inline-flex min-h-11 flex-1 items-center justify-center rounded-full bg-ink px-5 text-sm font-semibold text-on-ink sm:flex-none"
                 : "inline-flex min-h-11 flex-1 items-center justify-center rounded-full px-5 text-[15px] font-medium text-ink-body transition-colors hover:bg-rule hover:text-ink sm:flex-none"
             }
           >
