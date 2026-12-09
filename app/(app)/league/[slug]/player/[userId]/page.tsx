@@ -5,9 +5,68 @@ import {
   getLeague,
   getPlayerGameLog,
   getTeamsWithRosters,
+  type PlayerLogRow,
 } from "@/lib/data";
 import { createClient } from "@/lib/supabase/server";
+import { splitByPhase } from "@core/phase";
 import { aggregateLines, perGame, twosMade } from "@core/stats";
+
+/** One book of a player's games — regular season or playoffs. */
+function GameLogTable({ rows }: { rows: PlayerLogRow[] }) {
+  return (
+    <div className="overflow-x-auto">
+      <table className="w-full text-sm">
+        <thead>
+          <tr className="text-left text-xs text-ink-faint">
+            <th className="py-1.5 pr-2 font-medium">Game</th>
+            {["PTS", "REB", "AST", "STL", "BLK", "PF", "2PM", "3PM", "FTM", "+/−"].map((h) => (
+              <th key={h} className="tabular px-2 py-1.5 text-right font-medium">
+                {h}
+              </th>
+            ))}
+          </tr>
+        </thead>
+        <tbody>
+          {rows.map((r) => {
+            const opponentIsHome = r.game.away_team_id === r.team_id;
+            const opponent = opponentIsHome ? r.game.home_team?.name : r.game.away_team?.name;
+            const playedFor = opponentIsHome ? r.game.away_team?.name : r.game.home_team?.name;
+            const uncounted = r.sub?.counts === false;
+            return (
+              <tr
+                key={r.game_id}
+                className={`border-t border-rule ${uncounted ? "text-ink-muted" : ""}`}
+              >
+                <td className="py-2.5 pr-2 font-medium">
+                  {r.game.is_playoff ? "" : `Wk ${r.game.week} · `}
+                  {opponentIsHome ? "@" : "vs"} {opponent ?? "?"}
+                  {r.sub ? (
+                    <span className="mt-0.5 block text-xs font-medium text-ink-faint">
+                      Sub for {playedFor ?? "another team"}
+                      {uncounted ? " · not counted" : ""}
+                    </span>
+                  ) : null}
+                </td>
+                <td className="tabular px-2 py-2.5 text-right font-semibold">{r.pts}</td>
+                <td className="tabular px-2 py-2.5 text-right">{r.reb}</td>
+                <td className="tabular px-2 py-2.5 text-right">{r.ast}</td>
+                <td className="tabular px-2 py-2.5 text-right">{r.stl}</td>
+                <td className="tabular px-2 py-2.5 text-right">{r.blk}</td>
+                <td className="tabular px-2 py-2.5 text-right">{r.pf}</td>
+                <td className="tabular px-2 py-2.5 text-right">{twosMade(r)}</td>
+                <td className="tabular px-2 py-2.5 text-right">{r.tpm}</td>
+                <td className="tabular px-2 py-2.5 text-right">{r.ftm}</td>
+                <td className="tabular px-2 py-2.5 text-right">
+                  {r.plus_minus > 0 ? `+${r.plus_minus}` : r.plus_minus}
+                </td>
+              </tr>
+            );
+          })}
+        </tbody>
+      </table>
+    </div>
+  );
+}
 
 export default async function PlayerPage({
   params,
@@ -28,9 +87,14 @@ export default async function PlayerPage({
   if (!profile) notFound();
 
   const log = season ? await getPlayerGameLog(season.id, userId) : [];
+  // Two books, never added together: the regular season (the headline
+  // numbers) and the postseason — play-in plus playoffs.
+  const books = splitByPhase(log);
   // A sub game the commissioner chose not to count stays on the log, marked,
   // but out of every total and average.
-  const totals = aggregateLines(log.filter((r) => r.sub?.counts !== false));
+  const counted = (rows: PlayerLogRow[]) => rows.filter((r) => r.sub?.counts !== false);
+  const totals = aggregateLines(counted(books.regular));
+  const playoffTotals = aggregateLines(counted(books.playoffs));
   const teams = season ? await getTeamsWithRosters(season.id) : [];
   const myTeam = teams.find((t) => t.roster.some((r) => r.user_id === userId));
 
@@ -82,77 +146,56 @@ export default async function PlayerPage({
         </div>
       ) : null}
 
-      <Panel eyebrow="Every game" title="Game log">
-        {log.length === 0 ? (
+      {playoffTotals.games > 0 ? (
+        <Panel eyebrow="Play-in and playoffs" title="Playoff averages">
+          <div className="flex flex-wrap gap-6">
+            {[
+              [playoffTotals.games, "GP"],
+              [perGame(playoffTotals.pts, playoffTotals.games).toFixed(1), "PPG"],
+              [perGame(playoffTotals.reb, playoffTotals.games).toFixed(1), "RPG"],
+              [perGame(playoffTotals.ast, playoffTotals.games).toFixed(1), "APG"],
+              [
+                playoffTotals.plus_minus > 0
+                  ? `+${playoffTotals.plus_minus}`
+                  : playoffTotals.plus_minus,
+                "+/−",
+              ],
+            ].map(([v, label]) => (
+              <div key={label as string}>
+                <p className="num text-2xl">{v}</p>
+                <p className="text-xs font-medium text-ink-faint">{label}</p>
+              </div>
+            ))}
+          </div>
+          <p className="mt-3 text-[12.5px] text-ink-muted">
+            Kept apart from the regular season — the averages up top don&rsquo;t include these.
+          </p>
+        </Panel>
+      ) : null}
+
+      <Panel eyebrow={books.playoffs.length > 0 ? "Regular season" : "Every game"} title="Game log">
+        {books.regular.length === 0 ? (
           <p className="text-sm text-ink-faint">
-            No games recorded{season ? "" : " — no active season"}.
+            No regular-season games recorded{season ? "" : " — no active season"}.
           </p>
         ) : (
-          <div className="overflow-x-auto">
-            <table className="w-full text-sm">
-              <thead>
-                <tr className="text-left text-xs text-ink-faint">
-                  <th className="py-1.5 pr-2 font-medium">Game</th>
-                  {["PTS", "REB", "AST", "STL", "BLK", "PF", "2PM", "3PM", "FTM", "+/−"].map(
-                    (h) => (
-                      <th key={h} className="tabular px-2 py-1.5 text-right font-medium">
-                        {h}
-                      </th>
-                    ),
-                  )}
-                </tr>
-              </thead>
-              <tbody>
-                {log.map((r) => {
-                  const opponentIsHome = r.game.away_team_id === r.team_id;
-                  const opponent = opponentIsHome
-                    ? r.game.home_team?.name
-                    : r.game.away_team?.name;
-                  const playedFor = opponentIsHome
-                    ? r.game.away_team?.name
-                    : r.game.home_team?.name;
-                  const uncounted = r.sub?.counts === false;
-                  return (
-                    <tr
-                      key={r.game_id}
-                      className={`border-t border-rule ${uncounted ? "text-ink-muted" : ""}`}
-                    >
-                      <td className="py-2.5 pr-2 font-medium">
-                        Wk {r.game.week} · {opponentIsHome ? "@" : "vs"}{" "}
-                        {opponent ?? "?"}
-                        {r.sub ? (
-                          <span className="mt-0.5 block text-xs font-medium text-ink-faint">
-                            Sub for {playedFor ?? "another team"}
-                            {uncounted ? " · not counted" : ""}
-                          </span>
-                        ) : null}
-                      </td>
-                      <td className="tabular px-2 py-2.5 text-right font-semibold">{r.pts}</td>
-                      <td className="tabular px-2 py-2.5 text-right">{r.reb}</td>
-                      <td className="tabular px-2 py-2.5 text-right">{r.ast}</td>
-                      <td className="tabular px-2 py-2.5 text-right">{r.stl}</td>
-                      <td className="tabular px-2 py-2.5 text-right">{r.blk}</td>
-                      <td className="tabular px-2 py-2.5 text-right">{r.pf}</td>
-                      <td className="tabular px-2 py-2.5 text-right">{twosMade(r)}</td>
-                      <td className="tabular px-2 py-2.5 text-right">{r.tpm}</td>
-                      <td className="tabular px-2 py-2.5 text-right">{r.ftm}</td>
-                      <td className="tabular px-2 py-2.5 text-right">
-                        {r.plus_minus > 0 ? `+${r.plus_minus}` : r.plus_minus}
-                      </td>
-                    </tr>
-                  );
-                })}
-              </tbody>
-            </table>
+          <>
+            <GameLogTable rows={books.regular} />
             {log.some((r) => r.sub?.counts === false) ? (
               <p className="mt-3 text-[12.5px] text-ink-muted">
                 Games marked “not counted” were played as a sub and are left out of the totals
                 and averages above.
               </p>
             ) : null}
-          </div>
+          </>
         )}
       </Panel>
+
+      {books.playoffs.length > 0 ? (
+        <Panel eyebrow="Play-in and playoffs" title="Playoff game log">
+          <GameLogTable rows={books.playoffs} />
+        </Panel>
+      ) : null}
     </div>
   );
 }
